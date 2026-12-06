@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>관리</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="site">
+    <h1><a href="./" id="site-title"></a> · 관리</h1>
+    <button class="btn ghost" id="logout" hidden>로그아웃</button>
+  </header>
+  <div id="msg"></div>
+
+  <!-- 로그인 -->
+  <section class="panel" id="login" hidden>
+    <h2>GitHub 토큰으로 로그인</h2>
+    <div class="help">
+      처음 한 번만 하면 이 브라우저에 기억됩니다.
+      <ol>
+        <li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub 토큰 만들기</a> 페이지를 엽니다.</li>
+        <li>Repository access → <b>Only select repositories</b> → <b id="repo-name"></b> 선택</li>
+        <li>Permissions → Repository permissions → <b>Contents: Read and write</b></li>
+        <li>Generate token 후 나온 값을 아래에 붙여넣기</li>
+      </ol>
+    </div>
+    <div class="inline">
+      <input type="password" id="token" placeholder="github_pat_…" autocomplete="off">
+      <button class="btn" id="save-token">로그인</button>
+    </div>
+  </section>
+
+  <!-- 업로드 -->
+  <section class="panel" id="upload" hidden>
+    <h2>문서 올리기</h2>
+    <label class="drop" id="drop">
+      파일을 끌어다 놓거나 눌러서 고르세요
+      <div class="help" id="accept-help"></div>
+      <input type="file" id="file" multiple hidden>
+    </label>
+    <ul class="queue" id="queue"></ul>
+    <button class="btn" id="go" disabled>올리기</button>
+    <p class="help">올린 뒤 사이트에 보이기까지 1~2분 걸립니다.</p>
+  </section>
+
+  <!-- 목록 -->
+  <section id="manage-wrap" hidden>
+    <h2 style="font-size:16px">올린 문서</h2>
+    <ul class="list manage" id="manage"></ul>
+  </section>
+</div>
+
+<script>
+const { esc, ext, size } = util;
+const { owner, repo, branch, maxMB } = SITE;
+const API = `https://api.github.com/repos/${owner}/${repo}`;
+const KEY = `doc-shelf-token:${owner}/${repo}`;
+const $ = id => document.getElementById(id);
+
+document.title = `관리 · ${SITE.title}`;
+$('site-title').textContent = SITE.title;
+$('repo-name').textContent = `${owner}/${repo}`;
+$('file').accept = Object.keys(TYPES).map(e => '.' + e).join(',');
+$('accept-help').textContent = `PDF, Word(.docx), Markdown, 텍스트, 이미지, Excel/CSV · 파일당 ${maxMB}MB까지`;
+
+let token = localStorage.getItem(KEY);
+let pending = [];
+
+const msg = (text, err) => { $('msg').innerHTML = text ? `<div class="notice ${err ? 'err' : ''}">${esc(text)}</div>` : ''; };
+
+async function gh(path, opts = {}) {
+  const r = await fetch(API + path, {
+    ...opts,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+  });
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    const e = new Error(j.message || `오류 ${r.status}`); e.status = r.status; throw e;
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+const toB64 = bytes => {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const fromB64 = b64 => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\n/g, '')), c => c.charCodeAt(0)));
+
+async function readIndex() {
+  const j = await gh(`/contents/docs.json?ref=${branch}`);
+  return { sha: j.sha, docs: JSON.parse(fromB64(j.content)) };
+}
+
+// 목록 수정: 다른 곳에서 동시에 바뀌었으면(409) 다시 읽고 재시도
+async function updateIndex(change, message) {
+  for (let i = 0; i < 3; i++) {
+    const { sha, docs } = await readIndex();
+    const next = change(docs);
+    const content = toB64(new TextEncoder().encode(JSON.stringify(next, null, 2) + '\n'));
+    try {
+      await gh('/contents/docs.json', { method: 'PUT', body: JSON.stringify({ message, content, sha, branch }) });
+      return next;
+    } catch (e) { if (e.status !== 409 || i === 2) throw e; }
+  }
+}
+
+// ── 로그인 ──
+async function login() {
+  try {
+    const r = await gh('');
+    if (!r.permissions?.push) throw new Error('이 토큰은 쓰기 권한이 없습니다. Contents: Read and write 를 확인하세요.');
+    $('login').hidden = true;
+    $('upload').hidden = $('manage-wrap').hidden = $('logout').hidden = false;
+    msg('');
+    refresh();
+  } catch (e) {
+    localStorage.removeItem(KEY); token = null;
+    $('login').hidden = false;
+    $('upload').hidden = $('manage-wrap').hidden = $('logout').hidden = true;
+    if (e.status === 401) msg('토큰이 맞지 않거나 만료됐습니다. 새로 만들어 주세요.', true);
+    else if (e.status === 404) msg('저장소에 접근할 수 없습니다. 토큰에서 저장소를 선택했는지 확인하세요.', true);
+    else msg(e.message, true);
+  }
+}
+$('save-token').onclick = () => {
+  token = $('token').value.trim(); if (!token) return;
+  localStorage.setItem(KEY, token); $('token').value = ''; login();
+};
+$('token').onkeydown = e => { if (e.key === 'Enter') $('save-token').click(); };
+$('logout').onclick = () => { localStorage.removeItem(KEY); location.reload(); };
+
+// ── 업로드 ──
+function addFiles(list) {
+  for (const f of list) {
+    if (!TYPES[ext(f.name)]) { msg(`${f.name}: 지원하지 않는 형식입니다. (PPT·한글 파일은 PDF로 바꿔서 올려 주세요)`, true); continue; }
+    if (f.size > maxMB * 1024 * 1024) { msg(`${f.name}: ${maxMB}MB를 넘습니다.`, true); continue; }
+    pending.push({ file: f, title: f.name.replace(/\.[^.]+$/, ''), st: '' });
+  }
+  drawQueue();
+}
+function drawQueue() {
+  $('queue').innerHTML = pending.map((p, i) => `
+    <li><input type="text" data-i="${i}" value="${esc(p.title)}" ${p.st ? 'disabled' : ''}>
+    <span class="st">${esc(p.st || size(p.file.size))}</span></li>`).join('');
+  $('queue').querySelectorAll('input').forEach(inp => inp.oninput = () => { pending[inp.dataset.i].title = inp.value; });
+  $('go').disabled = !pending.some(p => !p.st);
+}
+$('file').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
+
+$('go').onclick = async () => {
+  $('go').disabled = true; msg('');
+  let ok = 0;
+  for (const p of pending.filter(p => !p.st)) {
+    try {
+      p.st = '올리는 중…'; drawQueue();
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const path = `files/${id}.${ext(p.file.name)}`;
+      const content = toB64(new Uint8Array(await p.file.arrayBuffer()));
+      await gh(`/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: `올림: ${p.title}`, content, branch }) });
+      const entry = { id, title: p.title.trim() || p.file.name, file: path, name: p.file.name, size: p.file.size, added: new Date().toISOString() };
+      await updateIndex(docs => [entry, ...docs], `목록 추가: ${entry.title}`);
+      p.st = '완료'; ok++;
+    } catch (e) {
+      p.st = '실패'; msg(`${p.file.name}: ${e.message}`, true);
+    }
+    drawQueue();
+  }
+  if (ok) { msg(`${ok}개 올렸습니다. 1~2분 뒤 사이트에 나타납니다.`); refresh(); }
+  pending = pending.filter(p => p.st !== '완료'); drawQueue();
+};
+
+// ── 관리 ──
+async function refresh() {
+  const ul = $('manage');
+  try {
+    const { docs } = await readIndex();
+    if (!docs.length) { ul.innerHTML = '<li class="empty" style="display:block">아직 없습니다.</li>'; return; }
+    ul.innerHTML = docs.map(d => `
+      <li data-id="${esc(d.id)}">
+        <input type="text" value="${esc(d.title)}">
+        <a class="btn ghost" href="view.html?id=${encodeURIComponent(d.id)}" target="_blank" style="text-decoration:none">보기</a>
+        <button class="btn danger">삭제</button>
+      </li>`).join('');
+    ul.querySelectorAll('li').forEach(li => {
+      const id = li.dataset.id, d = docs.find(x => x.id === id), inp = li.querySelector('input');
+      inp.onchange = async () => {
+        const title = inp.value.trim(); if (!title) { inp.value = d.title; return; }
+        try { await updateIndex(ds => ds.map(x => x.id === id ? { ...x, title } : x), `제목 변경: ${title}`); d.title = title; msg('제목을 바꿨습니다.'); }
+        catch (e) { msg(e.message, true); inp.value = d.title; }
+      };
+      li.querySelector('.danger').onclick = async () => {
+        if (!confirm(`"${d.title}"을(를) 삭제할까요?`)) return;
+        try {
+          await updateIndex(ds => ds.filter(x => x.id !== id), `목록 삭제: ${d.title}`);
+          const f = await gh(`/contents/${d.file}?ref=${branch}`).catch(() => null);
+          if (f) await gh(`/contents/${d.file}`, { method: 'DELETE', body: JSON.stringify({ message: `삭제: ${d.title}`, sha: f.sha, branch }) });
+          li.remove(); msg('삭제했습니다.');
+        } catch (e) { msg(e.message, true); }
+      };
+    });
+  } catch (e) { msg(e.message, true); }
+}
+
+if (token) login(); else $('login').hidden = false;
+</script>
+</body>
+</html>

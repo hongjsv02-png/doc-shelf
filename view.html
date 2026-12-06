@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>문서</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+</head>
+<body>
+<div class="wrap" id="wrap">
+  <a class="back" href="./" id="back"></a>
+  <div class="doc-head" id="head" hidden>
+    <h1 id="title"></h1>
+    <div class="meta" id="meta"></div>
+  </div>
+  <div id="body"><div class="status">불러오는 중…</div></div>
+</div>
+
+<script type="module">
+const { esc, date, size, ext, loadDocs } = util;
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38';
+const body = document.getElementById('body');
+document.getElementById('back').textContent = `← ${SITE.title}`;
+
+const status = msg => { body.innerHTML = `<div class="status">${esc(msg)}</div>`; };
+const loadScript = src => new Promise((res, rej) => {
+  const s = document.createElement('script');
+  s.src = src; s.onload = res; s.onerror = () => rej(new Error('보기 도구를 불러오지 못했습니다'));
+  document.head.append(s);
+});
+const clean = html => DOMPurify.sanitize(html);
+const getBuf = url => fetch(url).then(r => { if (!r.ok) throw new Error('파일을 불러오지 못했습니다'); return r.arrayBuffer(); });
+const getText = url => fetch(url).then(r => { if (!r.ok) throw new Error('파일을 불러오지 못했습니다'); return r.text(); });
+
+async function showPdf(url) {
+  const pdfjs = await import(`${PDFJS}/build/pdf.min.mjs`);
+  pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS}/build/pdf.worker.min.mjs`;
+  const pdf = await pdfjs.getDocument({
+    url, cMapUrl: `${PDFJS}/cmaps/`, cMapPacked: true, standardFontDataUrl: `${PDFJS}/standard_fonts/`,
+  }).promise;
+  const first = (await pdf.getPage(1)).getViewport({ scale: 1 });
+
+  const box = document.createElement('div');
+  box.className = 'pages';
+  body.replaceChildren(box);
+
+  const draw = async el => {
+    const page = await pdf.getPage(+el.dataset.n);
+    const vp1 = page.getViewport({ scale: 1 });
+    el.style.aspectRatio = `${vp1.width} / ${vp1.height}`;
+    const scale = (el.clientWidth * (window.devicePixelRatio || 1)) / vp1.width;
+    const vp = page.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    el.replaceChildren(c);
+  };
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); draw(e.target).catch(() => {}); }
+  }, { rootMargin: '800px 0px' });
+
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const el = document.createElement('div');
+    el.className = 'page'; el.dataset.n = i;
+    el.style.aspectRatio = `${first.width} / ${first.height}`;
+    box.append(el); io.observe(el);
+  }
+}
+
+async function showDocx(url) {
+  await loadScript('https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js');
+  const { value } = await mammoth.convertToHtml({ arrayBuffer: await getBuf(url) });
+  body.innerHTML = `<article class="prose">${clean(value)}</article>`;
+}
+
+async function showMarkdown(url) {
+  await loadScript('https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js');
+  body.innerHTML = `<article class="prose">${clean(marked.parse(await getText(url)))}</article>`;
+}
+
+async function showText(url) {
+  const pre = document.createElement('pre');
+  pre.className = 'plain';
+  pre.textContent = await getText(url);
+  body.replaceChildren(pre);
+}
+
+function showImage(url, title) {
+  body.innerHTML = `<div class="image-view"><img src="${esc(url)}" alt="${esc(title)}"></div>`;
+}
+
+async function showSheet(url) {
+  await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+  const wb = XLSX.read(await getBuf(url));
+  const tabs = document.createElement('div'); tabs.className = 'sheet-tabs';
+  const view = document.createElement('div'); view.className = 'sheet';
+  const open = (name, btn) => {
+    view.innerHTML = clean(XLSX.utils.sheet_to_html(wb.Sheets[name], { header: '', footer: '' }));
+    tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+  };
+  wb.SheetNames.forEach(name => {
+    const b = document.createElement('button');
+    b.textContent = name; b.onclick = () => open(name, b);
+    tabs.append(b);
+  });
+  body.replaceChildren(...(wb.SheetNames.length > 1 ? [tabs, view] : [view]));
+  open(wb.SheetNames[0], tabs.firstChild);
+  document.getElementById('wrap').classList.add('wide');
+}
+
+try {
+  const id = new URLSearchParams(location.search).get('id');
+  const d = (await loadDocs()).find(x => x.id === id);
+  if (!d) throw new Error('문서를 찾을 수 없습니다. 방금 올렸다면 1~2분 뒤에 새로고침해 보세요.');
+
+  document.title = `${d.title} · ${SITE.title}`;
+  document.getElementById('title').textContent = d.title;
+  document.getElementById('meta').innerHTML =
+    `${date(d.added)} · ${size(d.size)} · <a href="${esc(d.file)}" download="${esc(d.name)}">원본 받기</a>`;
+  document.getElementById('head').hidden = false;
+
+  const e = ext(d.file);
+  if (e === 'pdf') await showPdf(d.file);
+  else if (e === 'docx') await showDocx(d.file);
+  else if (e === 'md' || e === 'markdown') await showMarkdown(d.file);
+  else if (e === 'txt') await showText(d.file);
+  else if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(e)) showImage(d.file, d.title);
+  else if (['xlsx', 'xls', 'csv'].includes(e)) await showSheet(d.file);
+  else status('이 형식은 바로 보기를 지원하지 않습니다. 원본을 받아서 열어 주세요.');
+} catch (err) {
+  status(err.message || '문서를 열지 못했습니다.');
+}
+</script>
+</body>
+</html>

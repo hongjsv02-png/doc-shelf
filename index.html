@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>문서함</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="site">
+    <h1><a href="./" id="site-title"></a></h1>
+    <span class="count" id="count"></span>
+  </header>
+
+  <input type="search" id="q" placeholder="제목으로 찾기" autocomplete="off">
+  <ul class="list" id="list"></ul>
+
+  <footer class="site"><a href="admin.html">관리</a></footer>
+</div>
+
+<script>
+const { esc, date, size, ext, loadDocs } = util;
+document.title = SITE.title;
+document.getElementById('site-title').textContent = SITE.title;
+
+let docs = [];
+const list = document.getElementById('list');
+const q = document.getElementById('q');
+
+function render() {
+  const term = q.value.trim().toLowerCase();
+  const shown = docs.filter(d => !term || d.title.toLowerCase().includes(term));
+  document.getElementById('count').textContent = docs.length ? `${docs.length}개` : '';
+  if (!docs.length) { list.innerHTML = '<li class="empty">아직 올라온 문서가 없습니다.</li>'; return; }
+  if (!shown.length) { list.innerHTML = '<li class="empty">찾는 문서가 없습니다.</li>'; return; }
+  list.innerHTML = shown.map(d => `
+    <li><a class="row" href="view.html?id=${encodeURIComponent(d.id)}">
+      <span class="title">${esc(d.title)}</span>
+      <span class="tag">${esc(TYPES[ext(d.file)] || ext(d.file).toUpperCase())}</span>
+      <span class="meta">${date(d.added)} · ${size(d.size)}</span>
+    </a></li>`).join('');
+}
+
+q.addEventListener('input', render);
+loadDocs()
+  .then(d => { docs = d.sort((a, b) => b.added.localeCompare(a.added)); render(); })
+  .catch(() => { list.innerHTML = '<li class="empty">목록을 불러오지 못했습니다.</li>'; });
+</script>
+</body>
+</html>
